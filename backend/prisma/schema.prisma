@@ -1,0 +1,336 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkspaceRole {
+  ADMIN
+  PROJECT_MANAGER
+  MEMBER
+}
+
+enum ProjectMemberRole {
+  MANAGER
+  MEMBER
+}
+
+enum MembershipStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ProjectStatus {
+  ACTIVE
+  ARCHIVED
+}
+
+enum TaskType {
+  TASK
+  BUG
+  FEATURE
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum TaskStatus {
+  BACKLOG
+  TODO
+  IN_PROGRESS
+  IN_REVIEW
+  DONE
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+enum ActivityAction {
+  TASK_CREATED
+  TASK_UPDATED
+  TASK_STATUS_CHANGED
+  TASK_ASSIGNED
+  TASK_MOVED
+  COMMENT_ADDED
+  PROJECT_CREATED
+  PROJECT_UPDATED
+  PROJECT_ARCHIVED
+  PROJECT_UNARCHIVED
+  MEMBER_ADDED
+  MEMBER_REMOVED
+  MEMBER_ROLE_UPDATED
+  INVITATION_CREATED
+  INVITATION_REVOKED
+  INVITATION_ACCEPTED
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique @db.VarChar(255)
+  name         String   @db.VarChar(120)
+  passwordHash String   @map("password_hash")
+  isActive     Boolean  @default(true) @map("is_active")
+  isDemo       Boolean  @default(false) @map("is_demo")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspaceMembership WorkspaceMember?
+  refreshSessions     RefreshSession[]
+  sentInvitations     Invitation[]     @relation("InvitationCreator")
+  createdProjects     Project[]        @relation("ProjectCreator")
+  reportedTasks       Task[]           @relation("TaskReporter")
+  assignedTasks       Task[]           @relation("TaskAssignee")
+  comments            Comment[]
+  activityLogs        ActivityLog[]
+
+  @@index([isDemo])
+  @@map("users")
+}
+
+model Workspace {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @db.VarChar(120)
+  slug      String   @unique @db.VarChar(120)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  members      WorkspaceMember[]
+  invitations  Invitation[]
+  projects     Project[]
+  activityLogs ActivityLog[]
+
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  id          String           @id @default(uuid()) @db.Uuid
+  workspaceId String           @map("workspace_id") @db.Uuid
+  userId      String           @unique @map("user_id") @db.Uuid
+  role        WorkspaceRole
+  status      MembershipStatus @default(ACTIVE)
+  isDemo      Boolean          @default(false) @map("is_demo")
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspace          Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  user               User            @relation(fields: [userId], references: [id], onDelete: Restrict)
+  projectMemberships ProjectMember[]
+
+  @@unique([workspaceId, userId])
+  @@index([workspaceId, role, status])
+  @@index([isDemo])
+  @@map("workspace_members")
+}
+
+model RefreshSession {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash") @db.Char(64)
+  familyId  String    @map("family_id") @db.Uuid
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@map("refresh_sessions")
+}
+
+model Invitation {
+  id          String           @id @default(uuid()) @db.Uuid
+  workspaceId String           @map("workspace_id") @db.Uuid
+  invitedById String           @map("invited_by_id") @db.Uuid
+  email       String           @db.VarChar(255)
+  role        WorkspaceRole
+  status      InvitationStatus @default(PENDING)
+  tokenHash   String           @unique @map("token_hash") @db.Char(64)
+  expiresAt   DateTime         @map("expires_at") @db.Timestamptz(6)
+  acceptedAt  DateTime?        @map("accepted_at") @db.Timestamptz(6)
+  revokedAt   DateTime?        @map("revoked_at") @db.Timestamptz(6)
+  createdAt   DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  workspace          Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  invitedBy          User                @relation("InvitationCreator", fields: [invitedById], references: [id], onDelete: Restrict)
+  projectAssignments InvitationProject[]
+
+  @@index([workspaceId, status])
+  @@index([workspaceId, email, status])
+  @@map("invitations")
+}
+
+model InvitationProject {
+  id           String            @id @default(uuid()) @db.Uuid
+  invitationId String            @map("invitation_id") @db.Uuid
+  projectId    String            @map("project_id") @db.Uuid
+  projectRole  ProjectMemberRole @default(MEMBER) @map("project_role")
+
+  invitation Invitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  project    Project    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([invitationId, projectId])
+  @@map("invitation_projects")
+}
+
+model Project {
+  id          String        @id @default(uuid()) @db.Uuid
+  workspaceId String        @map("workspace_id") @db.Uuid
+  key         String        @db.VarChar(16)
+  name        String        @db.VarChar(120)
+  description String?       @db.Text
+  status      ProjectStatus @default(ACTIVE)
+  createdById String        @map("created_by_id") @db.Uuid
+  templateId  String?       @map("template_id") @db.Uuid
+  isDemo      Boolean       @default(false) @map("is_demo")
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspace         Workspace           @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  createdBy         User                @relation("ProjectCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  template          ProjectTemplate?    @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  members           ProjectMember[]
+  tasks             Task[]
+  invitationTargets InvitationProject[]
+  activityLogs      ActivityLog[]
+
+  @@unique([workspaceId, key])
+  @@index([workspaceId, status])
+  @@index([isDemo])
+  @@map("projects")
+}
+
+model ProjectMember {
+  id                String            @id @default(uuid()) @db.Uuid
+  projectId         String            @map("project_id") @db.Uuid
+  workspaceMemberId String            @map("workspace_member_id") @db.Uuid
+  projectRole       ProjectMemberRole @map("project_role")
+  status            MembershipStatus  @default(ACTIVE)
+  isDemo            Boolean           @default(false) @map("is_demo")
+  createdAt         DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  project         Project         @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  workspaceMember WorkspaceMember @relation(fields: [workspaceMemberId], references: [id], onDelete: Restrict)
+
+  @@unique([projectId, workspaceMemberId])
+  @@index([workspaceMemberId, projectRole, status])
+  @@index([isDemo])
+  @@map("project_members")
+}
+
+model Task {
+  id          String       @id @default(uuid()) @db.Uuid
+  projectId   String       @map("project_id") @db.Uuid
+  taskNumber  Int          @map("task_number")
+  title       String       @db.VarChar(200)
+  description String?      @db.Text
+  type        TaskType
+  priority    TaskPriority
+  status      TaskStatus   @default(BACKLOG)
+  position    Int
+  reporterId  String       @map("reporter_id") @db.Uuid
+  assigneeId  String?      @map("assignee_id") @db.Uuid
+  dueDate     DateTime?    @map("due_date") @db.Timestamptz(6)
+  isDemo      Boolean      @default(false) @map("is_demo")
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime     @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  project      Project       @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  reporter     User          @relation("TaskReporter", fields: [reporterId], references: [id], onDelete: Restrict)
+  assignee     User?         @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  comments     Comment[]
+  activityLogs ActivityLog[]
+
+  @@unique([projectId, taskNumber])
+  @@index([projectId, status, position])
+  @@index([projectId, assigneeId])
+  @@index([projectId, priority, type])
+  @@index([dueDate])
+  @@index([isDemo])
+  @@map("tasks")
+}
+
+model Comment {
+  id        String   @id @default(uuid()) @db.Uuid
+  taskId    String   @map("task_id") @db.Uuid
+  authorId  String   @map("author_id") @db.Uuid
+  body      String   @db.Text
+  isDemo    Boolean  @default(false) @map("is_demo")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  task   Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author User @relation(fields: [authorId], references: [id], onDelete: Restrict)
+
+  @@index([taskId, createdAt])
+  @@index([isDemo])
+  @@map("comments")
+}
+
+model ActivityLog {
+  id          String         @id @default(uuid()) @db.Uuid
+  workspaceId String         @map("workspace_id") @db.Uuid
+  projectId   String?        @map("project_id") @db.Uuid
+  taskId      String?        @map("task_id") @db.Uuid
+  entityType  String         @map("entity_type") @db.VarChar(32)
+  entityId    String         @map("entity_id") @db.Uuid
+  actorId     String         @map("actor_id") @db.Uuid
+  action      ActivityAction
+  metadata    Json           @default("{}")
+  isDemo      Boolean        @default(false) @map("is_demo")
+  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict)
+  project   Project?  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  task      Task?     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actor     User      @relation(fields: [actorId], references: [id], onDelete: Restrict)
+
+  @@index([workspaceId, createdAt])
+  @@index([projectId, createdAt])
+  @@index([taskId, createdAt])
+  @@index([isDemo])
+  @@map("activity_logs")
+}
+
+model ProjectTemplate {
+  id               String   @id @default(uuid()) @db.Uuid
+  slug             String   @unique @db.VarChar(64)
+  name             String   @db.VarChar(120)
+  category         String   @db.VarChar(64)
+  description      String   @db.Text
+  defaultKeyPrefix String   @map("default_key_prefix") @db.VarChar(8)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  tasks    ProjectTemplateTask[]
+  projects Project[]
+
+  @@map("project_templates")
+}
+
+model ProjectTemplateTask {
+  id          String       @id @default(uuid()) @db.Uuid
+  templateId  String       @map("template_id") @db.Uuid
+  title       String       @db.VarChar(200)
+  description String?      @db.Text
+  type        TaskType
+  priority    TaskPriority
+  status      TaskStatus
+  position    Int
+
+  template ProjectTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@index([templateId, position])
+  @@map("project_template_tasks")
+}
